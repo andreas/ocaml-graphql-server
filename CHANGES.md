@@ -3,6 +3,8 @@ Unreleased
 
 - Support cohttp 6 in `graphql-cohttp` (#223)
 - Answer 400 to a websocket upgrade without `Sec-WebSocket-Key` in `graphql-cohttp` (#228)
+- Select the `graphql-ws` websocket subprotocol instead of echoing the ones of the client in `graphql-cohttp` (#228)
+- Breaking: `Graphql_websocket.Connection.S.upgrade_connection` takes `~protocols`, the supported subprotocols, and selects one of them. It used to echo the ones of the client (#228)
 
 0.14.0 2022-07-08
 ---------------------------------
