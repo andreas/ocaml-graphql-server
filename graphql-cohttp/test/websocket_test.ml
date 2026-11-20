@@ -5,10 +5,13 @@ let key = "dGhlIHNhbXBsZSBub25jZQ=="
 
 let expected_accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
 
-let upgrade_request headers =
+(* Upgrade request with the [Connection] header [connection], the [Upgrade]
+   header [upgrade], and [headers]. *)
+let upgrade_request ?(connection = "Upgrade") ?(upgrade = "websocket") headers
+    =
   let headers =
     Cohttp.Header.of_list
-      ([ ("Connection", "Upgrade"); ("Upgrade", "websocket") ] @ headers)
+      ([ ("Connection", connection); ("Upgrade", upgrade) ] @ headers)
   in
   Cohttp.Request.make ~meth:`GET ~headers (Uri.of_string "/graphql")
 
@@ -22,6 +25,16 @@ let check_header rsp name expected =
   Alcotest.(check (option string))
     name expected
     (Cohttp.Header.get (Cohttp.Response.headers rsp) name)
+
+(* Checks that [Handshake.is_upgrade] is [expected] for a request with the
+   headers [Connection: connection] and [Upgrade: upgrade]. *)
+let check_is_upgrade expected connection upgrade =
+  Alcotest.(check bool)
+    (connection ^ " / " ^ upgrade)
+    expected
+    (Graphql_websocket.Handshake.is_upgrade
+       (Cohttp.Header.of_list
+          [ ("Connection", connection); ("Upgrade", upgrade) ]))
 
 module Ws = Graphql_websocket.Connection.Make (Cohttp_lwt_unix.Server.IO)
 
@@ -53,6 +66,54 @@ let suite =
             check_header rsp "Sec-WebSocket-Protocol" None;
             (* cohttp 6 makes responses chunked by default, but not a 101. *)
             check_header rsp "Transfer-Encoding" None );
+    ( "upgrade to websocket with a Connection token list",
+      `Quick,
+      fun () ->
+        (* As sent by Firefox, with an Upgrade value in another case. *)
+        let req =
+          upgrade_request ~connection:"keep-alive, Upgrade"
+            ~upgrade:"WebSocket"
+            [ ("Sec-WebSocket-Key", key) ]
+        in
+        match upgrade req with
+        | `Response _ -> Alcotest.fail "Got response, expected expert"
+        | `Expert (rsp, _) ->
+            check_header rsp "Sec-WebSocket-Accept" (Some expected_accept) );
+    ( "detection of upgrade requests",
+      `Quick,
+      fun () ->
+        (* The first one as sent by nginx with its usual configuration. *)
+        check_is_upgrade true "upgrade" "websocket";
+        check_is_upgrade true "Upgrade, keep-alive" "WEBSOCKET";
+        check_is_upgrade false "keep-alive" "websocket";
+        check_is_upgrade false "Upgrade" "h2c";
+        check_is_upgrade false "Upgrade" "websockets";
+        Alcotest.(check bool)
+          "repeated Connection header" true
+          (Graphql_websocket.Handshake.is_upgrade
+             (Cohttp.Header.of_list
+                [
+                  ("Connection", "keep-alive");
+                  ("Connection", "Upgrade");
+                  ("Upgrade", "websocket");
+                ])) );
+    ( "GET query with another upgrade",
+      `Quick,
+      fun () ->
+        let headers =
+          Cohttp.Header.of_list
+            [ ("Connection", "Upgrade"); ("Upgrade", "h2c") ]
+        in
+        let req =
+          Cohttp.Request.make ~meth:`GET ~headers
+            (Uri.of_string "/graphql?query=%7B__typename%7D")
+        in
+        match upgrade req with
+        | `Expert _ -> Alcotest.fail "Got expert, expected response"
+        | `Response (rsp, _) ->
+            Alcotest.(check int)
+              "status" 200
+              (Cohttp.Code.code_of_status (Cohttp.Response.status rsp)) );
     ( "upgrade to websocket with subprotocol",
       `Quick,
       fun () ->
