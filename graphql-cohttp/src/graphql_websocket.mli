@@ -23,6 +23,15 @@ module Handshake : sig
   (** [is_upgrade headers] is [true] iff [headers] ask for a websocket upgrade:
       the [Connection] header includes the token [upgrade] and the [Upgrade]
       header the token [websocket], ignoring case. *)
+
+  type error =
+    | Invalid_key
+        (** The [Sec-WebSocket-Key] header is missing, repeated, or not the
+            base64 encoding of 16 bytes. *)
+
+  val check : Cohttp.Header.t -> (unit, error) result
+  (** [check headers] checks the [Sec-WebSocket-Key] header of an upgrade
+      request (see {!is_upgrade}). *)
 end
 
 module Frame : sig
@@ -99,7 +108,8 @@ module Connection : sig
         [handle_conn] on the connection. The response selects the first
         subprotocol offered by the client that is in [protocols], and selects
         none if there is no such subprotocol. Browsers fail the connection
-        when they offer subprotocols and none is selected.
+        when they offer subprotocols and none is selected. It does not
+        validate [req]: use {!Graphql_websocket.Handshake.check} first.
 
         Raises [Failure] if [req] has no [Sec-WebSocket-Key] header. *)
   end
