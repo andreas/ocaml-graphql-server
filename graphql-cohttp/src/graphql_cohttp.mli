@@ -26,7 +26,16 @@ module type S = sig
     'ctx schema -> 'ctx -> Cohttp.Request.t -> body -> response_action IO.t
 
   val make_callback :
-    (Cohttp.Request.t -> 'ctx) -> 'ctx schema -> 'conn callback
+    ?max_frame_length:int ->
+    (Cohttp.Request.t -> 'ctx) ->
+    'ctx schema ->
+    'conn callback
+  (** A websocket data frame whose payload is longer than [max_frame_length]
+      (default {!Graphql_websocket.Connection.default_max_frame_length}) closes
+      the subscription connection with status 1009 (Message Too Big), before
+      the payload is read.
+
+      Raises [Invalid_argument] if [max_frame_length] is negative. *)
 end
 
 module Make
