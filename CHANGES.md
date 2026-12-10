@@ -1,3 +1,14 @@
+Unreleased
+---------------------------------
+
+- Support cohttp 6 in `graphql-cohttp` (#223)
+- Answer 400 to a websocket upgrade without a valid `Sec-WebSocket-Key` in `graphql-cohttp` (#228)
+- Select the `graphql-ws` websocket subprotocol instead of echoing the ones of the client in `graphql-cohttp` (#228)
+- Breaking: `Graphql_websocket.Connection.S.upgrade_connection` takes `~protocols`, the supported subprotocols, and selects one of them. It used to echo the ones of the client (#228)
+- Accept websocket upgrades with `Connection: keep-alive, Upgrade` (Firefox) or `Connection: upgrade` (nginx) in `graphql-cohttp`: the `Connection` and `Upgrade` tokens are compared ignoring case (#228)
+- New `Graphql_websocket.Handshake` module, to check the opening handshake of a client (#228)
+- Answer 426 to a websocket upgrade without `Sec-WebSocket-Version: 13` in `graphql-cohttp`, and 400 if the header is repeated (#228)
+
 0.14.0 2022-07-08
 ---------------------------------
 
