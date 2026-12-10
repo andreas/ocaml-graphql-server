@@ -1,3 +1,15 @@
+Unreleased
+---------------------------------
+
+- Limit the payload length of websocket data frames received by
+  `graphql-cohttp` (1 MiB by default, set with
+  `make_callback ~max_frame_length`), and refuse 64-bit frame lengths with
+  the most significant bit set (#229)
+- Breaking: `Graphql_cohttp.S.make_callback` and the functions of
+  `Graphql_websocket.Connection.S` that open a connection take an optional
+  `?max_frame_length`. Code that implements these signatures needs the new
+  argument (#229)
+
 0.14.0 2022-07-08
 ---------------------------------
 

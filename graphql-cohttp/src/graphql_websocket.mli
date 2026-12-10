@@ -57,12 +57,18 @@ end
 module Connection : sig
   type mode = Client of (int -> string) | Server
 
+  val default_max_frame_length : int
+  (** The default limit on the payload length of a received data frame: 1 MiB,
+      or [Sys.max_string_length] if that is smaller. A GraphQL message takes
+      much more memory once parsed than its length. *)
+
   module type S = sig
     module IO : Cohttp.S.IO
 
     type t
 
     val create :
+      ?max_frame_length:int ->
       ?read_buf:Buffer.t ->
       ?write_buf:Buffer.t ->
       mode:mode ->
@@ -70,6 +76,16 @@ module Connection : sig
       IO.ic ->
       IO.oc ->
       t
+    (** A data frame whose announced payload length exceeds [max_frame_length]
+        (default {!Graphql_websocket.Connection.default_max_frame_length},
+        at most [Sys.max_string_length]) is refused before its payload is
+        read: [recv] sends a Close frame with status 1009 (Message Too Big) and
+        fails with {!Graphql_websocket.Protocol_error}. Control frames are
+        limited to 125 bytes, as RFC 6455 requires. Fragmented messages are not
+        reassembled: [recv] returns each frame on its own. The limit applies
+        in both modes: a client may need a larger one for big results.
+
+        Raises [Invalid_argument] if [max_frame_length] is negative. *)
 
     val send : t -> Frame.t -> unit IO.t
 
@@ -80,11 +96,15 @@ module Connection : sig
     val req : t -> Cohttp.Request.t
 
     val upgrade_connection :
+      ?max_frame_length:int ->
       ?read_buf:Buffer.t ->
       ?write_buf:Buffer.t ->
       Cohttp.Request.t ->
       (t -> unit IO.t) ->
       [> `Expert of Cohttp.Response.t * (IO.ic -> IO.oc -> unit IO.t) ]
+    (** [max_frame_length] is passed to {!create}.
+
+        Raises [Invalid_argument] if [max_frame_length] is negative. *)
   end
 
   module Make (IO : Cohttp.S.IO) : S with module IO = IO
