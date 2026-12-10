@@ -26,7 +26,10 @@ module type S = sig
     'ctx schema -> 'ctx -> Cohttp.Request.t -> body -> response_action IO.t
 
   val make_callback :
-    (Cohttp.Request.t -> 'ctx) -> 'ctx schema -> 'conn callback
+    ?max_frame_length:int ->
+    (Cohttp.Request.t -> 'ctx) ->
+    'ctx schema ->
+    'conn callback
 end
 
 module Option = struct
@@ -159,8 +162,16 @@ struct
             respond_string ~status:`Bad_request ~body () )
 
   let make_callback :
-      (Cohttp.Request.t -> 'ctx) -> 'ctx Schema.schema -> 'conn callback =
-   fun make_context schema _conn (req : Cohttp.Request.t) body ->
+      ?max_frame_length:int ->
+      (Cohttp.Request.t -> 'ctx) ->
+      'ctx Schema.schema ->
+      'conn callback =
+   fun ?max_frame_length make_context schema ->
+    ( match max_frame_length with
+    | Some n when n < 0 ->
+        invalid_arg "Graphql_cohttp.make_callback: negative max_frame_length"
+    | _ -> () );
+    fun _conn (req : Cohttp.Request.t) body ->
     let req_path = Cohttp.Request.uri req |> Uri.path in
     let path_parts = Astring.String.cuts ~empty:false ~sep:"/" req_path in
     let headers = Cohttp.Request.headers req in
@@ -180,7 +191,7 @@ struct
             Websocket_transport.handle
               (execute_query (make_context req) schema)
           in
-          Io.return (Ws.upgrade_connection req handle_conn)
+          Io.return (Ws.upgrade_connection ?max_frame_length req handle_conn)
         else execute_request schema (make_context req) req body
     | `GET, [ "graphql"; path ], _ -> static_file_response path
     | `POST, [ "graphql" ], _ ->

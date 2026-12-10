@@ -260,11 +260,12 @@ let schema = Schema.(schema [
   ...
 ])
 
-module Graphql_cohttp_lwt = Graphql_cohttp.Make (Schema) (Cohttp_lwt.Body)
+module Graphql_cohttp_lwt =
+  Graphql_cohttp.Make (Schema) (Cohttp_lwt_unix.Server.IO) (Cohttp_lwt.Body)
 
 let () =
   let callback = Graphql_cohttp_lwt.make_callback (fun _req -> ()) schema in
-  let server = Cohttp_lwt_unix.Server.make ~callback () in
+  let server = Cohttp_lwt_unix.Server.make_response_action ~callback () in
   let mode = `TCP (`Port 8080) in
   Cohttp_lwt_unix.Server.create ~mode server
   |> Lwt_main.run
