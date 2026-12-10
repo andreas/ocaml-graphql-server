@@ -118,12 +118,22 @@ exception Protocol_error of string
 module Connection = struct
   type mode = Client of (int -> string) | Server
 
+  let default_max_frame_length = min (1024 * 1024) Sys.max_string_length
+
+  (* A payload longer than [Sys.max_string_length] would not fit in a string. *)
+  let check_max_frame_length fn n =
+    if n < 0 then
+      invalid_arg
+        ("Graphql_websocket.Connection." ^ fn ^ ": negative max_frame_length");
+    min n Sys.max_string_length
+
   module type S = sig
     module IO : Cohttp.S.IO
 
     type t
 
     val create :
+      ?max_frame_length:int ->
       ?read_buf:Buffer.t ->
       ?write_buf:Buffer.t ->
       mode:mode ->
@@ -141,6 +151,7 @@ module Connection = struct
     val req : t -> Cohttp.Request.t
 
     val upgrade_connection :
+      ?max_frame_length:int ->
       ?read_buf:Buffer.t ->
       ?write_buf:Buffer.t ->
       Cohttp.Request.t ->
@@ -155,8 +166,13 @@ module Connection = struct
 
     let is_client mode = mode <> Server
 
+    (* [IO.read ic n] may allocate [n] bytes before any data arrives (it does
+       with cohttp 5), so read in chunks: memory then grows with the data
+       actually received, not with the length announced by the peer. *)
+    let read_chunk_size = 4096
+
     let rec read_exactly ic remaining buf =
-      IO.read ic remaining >>= fun s ->
+      IO.read ic (min remaining read_chunk_size) >>= fun s ->
       if s = "" then IO.return None
       else
         let recv_len = String.length s in
@@ -175,9 +191,7 @@ module Connection = struct
       read_exactly ic 8 buf >>= fun s ->
       match s with
       | None -> IO.return None
-      | Some s ->
-          IO.return
-          @@ Some (Int64.to_int @@ EndianString.BigEndian.get_int64 s 0)
+      | Some s -> IO.return @@ Some (EndianString.BigEndian.get_int64 s 0)
 
     let write_frame_to_buf ~mode buf fr =
       let open Frame in
@@ -220,7 +234,8 @@ module Connection = struct
       write_frame_to_buf ~mode buf @@ Frame.close code;
       IO.write oc @@ Buffer.contents buf
 
-    let make_read_frame ?(buf = Buffer.create 128) ~mode ic oc () =
+    let make_read_frame ~max_frame_length ?(buf = Buffer.create 128) ~mode ic
+        oc () =
       Buffer.clear buf;
       read_exactly ic 2 buf >>= fun hdr ->
       match hdr with
@@ -236,48 +251,60 @@ module Connection = struct
           let opcode = Frame.Opcode.of_enum opcode in
           Buffer.clear buf;
           ( match length with
-          | i when i < 126 -> IO.return i
+          | i when i < 126 -> IO.return (Some (Int64.of_int i))
           | 126 -> (
               read_uint16 ic buf >>= function
-              | Some i -> IO.return i
-              | None -> IO.return @@ -1 )
-          | 127 -> (
-              read_int64 ic buf >>= function
-              | Some i -> IO.return i
-              | None -> IO.return @@ -1 )
-          | _ -> IO.return @@ -1 )
+              | Some i -> IO.return (Some (Int64.of_int i))
+              | None -> IO.return None )
+          | _ -> read_int64 ic buf )
           >>= fun payload_len ->
-          if payload_len = -1 then
-            raise (Protocol_error ("payload len = " ^ string_of_int length))
-          else if extension <> 0 then
-            close_with_code mode buf oc 1002 >>= fun () ->
-            raise (Protocol_error "unsupported extension")
-          else if Frame.Opcode.is_ctrl opcode && payload_len > 125 then
-            close_with_code mode buf oc 1002 >>= fun () ->
-            raise (Protocol_error "control frame too big")
-          else
-            ( if frame_masked then (
-              Buffer.clear buf;
-              read_exactly ic 4 buf >>= function
-              | None -> raise (Protocol_error "could not read mask")
-              | Some mask -> IO.return mask )
-            else IO.return String.empty )
-            >>= fun mask ->
-            if payload_len = 0 then
-              IO.return @@ Frame.create ~opcode ~extension ~final ()
-            else
-              ( Buffer.clear buf;
-                read_exactly ic payload_len buf )
-              >>= fun payload ->
-              match payload with
-              | None -> raise (Protocol_error "could not read payload")
-              | Some payload ->
-                  let payload = Bytes.unsafe_of_string payload in
-                  if frame_masked then Bits.xor mask payload;
-                  let frame =
-                    Frame.of_bytes ~opcode ~extension ~final payload
-                  in
-                  IO.return frame )
+          match payload_len with
+          | None ->
+              raise (Protocol_error ("payload len = " ^ string_of_int length))
+          | Some _ when extension <> 0 ->
+              close_with_code mode buf oc 1002 >>= fun () ->
+              raise (Protocol_error "unsupported extension")
+          | Some len
+            when Frame.Opcode.is_ctrl opcode && Int64.compare len 125L > 0 ->
+              close_with_code mode buf oc 1002 >>= fun () ->
+              raise (Protocol_error "control frame too big")
+          (* RFC 6455, section 5.2: the most significant bit of a 64-bit
+             payload length must be 0. *)
+          | Some len when Int64.compare len 0L < 0 ->
+              close_with_code mode buf oc 1002 >>= fun () ->
+              raise (Protocol_error "payload length overflow")
+          (* Checked before reading anything else, and before [Int64.to_int],
+             which truncates where [int] has fewer than 64 bits. Control frames
+             are already limited to 125 bytes. *)
+          | Some len
+            when (not (Frame.Opcode.is_ctrl opcode))
+                 && Int64.compare len (Int64.of_int max_frame_length) > 0 ->
+              close_with_code mode buf oc 1009 >>= fun () ->
+              raise (Protocol_error "frame payload too big")
+          | Some len -> (
+              let payload_len = Int64.to_int len in
+              ( if frame_masked then (
+                Buffer.clear buf;
+                read_exactly ic 4 buf >>= function
+                | None -> raise (Protocol_error "could not read mask")
+                | Some mask -> IO.return mask )
+              else IO.return String.empty )
+              >>= fun mask ->
+              if payload_len = 0 then
+                IO.return @@ Frame.create ~opcode ~extension ~final ()
+              else
+                ( Buffer.clear buf;
+                  read_exactly ic payload_len buf )
+                >>= fun payload ->
+                match payload with
+                | None -> raise (Protocol_error "could not read payload")
+                | Some payload ->
+                    let payload = Bytes.unsafe_of_string payload in
+                    if frame_masked then Bits.xor mask payload;
+                    let frame =
+                      Frame.of_bytes ~opcode ~extension ~final payload
+                    in
+                    IO.return frame ) )
 
     type t = {
       buffer : Buffer.t;
@@ -287,8 +314,14 @@ module Connection = struct
       read_frame : unit -> Frame.t IO.t;
     }
 
-    let create ?read_buf ?(write_buf = Buffer.create 128) ~mode req ic oc =
-      let read_frame = make_read_frame ?buf:read_buf ~mode ic oc in
+    let create ?(max_frame_length = default_max_frame_length) ?read_buf
+        ?(write_buf = Buffer.create 128) ~mode req ic oc =
+      let max_frame_length =
+        check_max_frame_length "create" max_frame_length
+      in
+      let read_frame =
+        make_read_frame ~max_frame_length ?buf:read_buf ~mode ic oc
+      in
       { buffer = write_buf; ic; oc; req; read_frame }
 
     let req t = t.req
@@ -322,7 +355,11 @@ module Connection = struct
           >>= fun () -> IO.return fr
       | _ -> IO.return fr
 
-    let upgrade_connection ?read_buf ?write_buf request handle_conn =
+    let upgrade_connection ?(max_frame_length = default_max_frame_length)
+        ?read_buf ?write_buf request handle_conn =
+      let max_frame_length =
+        check_max_frame_length "upgrade_connection" max_frame_length
+      in
       let headers = Cohttp.Request.headers request in
       let key =
         match Cohttp.Header.get headers "sec-websocket-key" with
@@ -347,7 +384,10 @@ module Connection = struct
           ~encoding:Cohttp.Transfer.Unknown ~headers:response_headers ()
       in
       let io_handler ic oc =
-        let client = create ?read_buf ?write_buf ~mode:Server request ic oc in
+        let client =
+          create ~max_frame_length ?read_buf ?write_buf ~mode:Server request ic
+            oc
+        in
         handle_conn client
       in
       `Expert (rsp, io_handler)
